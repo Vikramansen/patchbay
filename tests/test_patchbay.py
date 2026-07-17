@@ -3,13 +3,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cutline import ContextChunk, CutlineHarness, CutlinePlanner, RepositoryScanner
-from cutline.cli import main
+from patchbay import ContextChunk, PatchbayHarness, PatchbayPlanner, RepositoryScanner
+from patchbay.cli import main
 
 
-class CutlinePlannerTests(unittest.TestCase):
+class PatchbayPlannerTests(unittest.TestCase):
     def test_plans_a_small_relevant_patch(self) -> None:
-        planner = CutlinePlanner(token_budget=50)
+        planner = PatchbayPlanner(token_budget=50)
         client = ContextChunk("client.py", "retry timeout client request", 20)
         test = ContextChunk("tests/test_client.py", "test retry timeout", 15)
         unrelated = ContextChunk("docs/sky.md", "weather lights and installations", 20)
@@ -22,7 +22,7 @@ class CutlinePlannerTests(unittest.TestCase):
         self.assertEqual(plan.estimated_tokens, 35)
 
     def test_escalates_for_weak_or_cross_cutting_evidence(self) -> None:
-        planner = CutlinePlanner()
+        planner = PatchbayPlanner()
 
         weak = planner.plan("Implement the billing ledger", [ContextChunk("api.py", "HTTP route", 12)])
         broad = planner.plan("Refactor the whole architecture", [ContextChunk("app.py", "architecture", 12)])
@@ -31,7 +31,7 @@ class CutlinePlannerTests(unittest.TestCase):
         self.assertEqual(broad.strategy, "escalate")
 
     def test_does_not_treat_documentation_as_sufficient_repair_evidence(self) -> None:
-        plan = CutlinePlanner().plan(
+        plan = PatchbayPlanner().plan(
             "Fix retry timeout", [ContextChunk("README.md", "retry timeout client", 12)]
         )
 
@@ -40,7 +40,7 @@ class CutlinePlannerTests(unittest.TestCase):
 
     def test_exact_cache_skips_the_second_model_call(self) -> None:
         calls: list[tuple[str, tuple[ContextChunk, ...]]] = []
-        harness = CutlineHarness(CutlinePlanner())
+        harness = PatchbayHarness(PatchbayPlanner())
         chunks = [ContextChunk("app.py", "retry timeout", 12)]
 
         def complete(task: str, selected: tuple[ContextChunk, ...]) -> str:

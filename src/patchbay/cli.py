@@ -1,4 +1,4 @@
-"""Command-line interface for emitting machine-readable Cutline plans."""
+"""Command-line interface for emitting machine-readable Patchbay plans."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from .planner import CutlinePlanner
+from .planner import PatchbayPlanner
 from .scanner import RepositoryScanner
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="cutline", description="Plan minimal context for a coding-agent task.")
+    parser = argparse.ArgumentParser(prog="patchbay", description="Plan minimal context for a coding-agent task.")
     subparsers = parser.add_subparsers(dest="command", required=True)
     plan_parser = subparsers.add_parser("plan", help="emit a context plan as JSON")
     plan_parser.add_argument("--task", required=True, help="the coding task to investigate")
@@ -23,7 +23,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if arguments.command == "plan":
         chunks = RepositoryScanner(arguments.path, max_file_bytes=arguments.max_file_bytes).chunks()
-        plan = CutlinePlanner(token_budget=arguments.budget).plan(arguments.task, chunks)
+        plan = PatchbayPlanner(token_budget=arguments.budget).plan(arguments.task, chunks)
         print(json.dumps({
             "strategy": plan.strategy,
             "cache_key": plan.cache_key,

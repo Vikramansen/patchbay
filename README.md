@@ -1,15 +1,15 @@
-# Cutline
+# Patchbay
 
 > A local-first harness that finds the smallest credible context and verification surface for a coding-agent task.
 
-Cutline applies a lazy engineer's instinct to AI coding: do not reopen the entire repository for a one-line repair. Start with the changed symbol, its local evidence, and the tests most likely to falsify the fix. Widen the investigation only when the evidence says a bandage will not hold.
+Patchbay applies a lazy engineer's instinct to AI coding: do not reopen the entire repository for a one-line repair. Route the changed symbol, its local evidence, and the tests most likely to falsify the fix. Widen the investigation only when the evidence says a bandage will not hold.
 
-It is not a hosted agent and it does not rewrite a user's instruction. Cutline is a deterministic policy layer for an existing LLM client: it plans the evidence to send, records why, and caches exact work only when the source state still matches.
+It is not a hosted agent and it does not rewrite a user's instruction. Patchbay is a deterministic policy layer for an existing LLM client: it plans the evidence to send, records why, and caches exact work only when the source state still matches.
 
 ## Install
 
 ```bash
-pip install cutline-ai
+pip install patchbay-ai
 ```
 
 Until publication:
@@ -21,7 +21,7 @@ pip install -e .
 ## CLI
 
 ```bash
-cutline plan \
+patchbay plan \
   --task "Fix the retry timeout in the HTTP client" \
   --path . \
   --budget 1200
@@ -32,10 +32,10 @@ The command emits JSON: a `bandage`, `escalate`, or `memoize` decision; the sele
 ## Python API
 
 ```python
-from cutline import CutlinePlanner, RepositoryScanner
+from patchbay import PatchbayPlanner, RepositoryScanner
 
 chunks = RepositoryScanner(".").chunks()
-plan = CutlinePlanner(token_budget=1_200).plan(
+plan = PatchbayPlanner(token_budget=1_200).plan(
     "Fix the retry timeout in the HTTP client", chunks
 )
 
@@ -57,7 +57,7 @@ elif plan.strategy == "escalate":
 
 ## Why this is different from a prompt cache
 
-Prompt caching answers “have we seen this request?” Cutline asks “what is the smallest investigation that can still produce a verified change?” The useful unit is a repository artifact—file, symbol, test, or diff—not an opaque prompt string.
+Prompt caching answers “have we seen this request?” Patchbay asks “what is the smallest investigation that can still produce a verified change?” The useful unit is a repository artifact—file, symbol, test, or diff—not an opaque prompt string.
 
 ## Roadmap
 

@@ -1,4 +1,4 @@
-# Cutline build plan
+# Patchbay build plan
 
 ## Design principle
 
@@ -8,7 +8,7 @@ context replay is an escalation, not a starting point.
 
 ## Iteration 0 — deterministic safety rail (current)
 
-`CutlinePlanner` consumes a task plus independently selectable context chunks.
+`PatchbayPlanner` consumes a task plus independently selectable context chunks.
 It fingerprints exact work, ranks chunks by explainable lexical overlap, and
 packs only relevant evidence inside a caller-provided token budget.
 
