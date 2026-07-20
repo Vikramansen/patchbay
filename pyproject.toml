@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "patchbay-ai"
+name = "cutline-ai"
 version = "0.1.0"
 description = "Minimal-intervention context planning for coding agents."
 readme = "README.md"
@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 [project.scripts]
-patchbay = "patchbay.cli:main"
+cutline = "cutline.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

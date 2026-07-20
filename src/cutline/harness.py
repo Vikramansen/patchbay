@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from .cache import ExactCache
-from .planner import ContextChunk, ContextPlan, PatchbayPlanner
+from .planner import ContextChunk, ContextPlan, CutlinePlanner
 
 Completion = Callable[[str, tuple[ContextChunk, ...]], str]
 
@@ -20,10 +20,10 @@ class RunReceipt:
     model_called: bool
 
 
-class PatchbayHarness:
-    """Run a completion only after Patchbay has bounded its context surface."""
+class CutlineHarness:
+    """Run a completion only after Cutline has bounded its context surface."""
 
-    def __init__(self, planner: PatchbayPlanner, cache: ExactCache | None = None) -> None:
+    def __init__(self, planner: CutlinePlanner, cache: ExactCache | None = None) -> None:
         self.planner = planner
         self.cache = cache or ExactCache()
 

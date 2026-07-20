@@ -66,7 +66,7 @@ class ContextPlan:
         return tuple(chunk.id for chunk in self.excluded)
 
 
-class PatchbayPlanner:
+class CutlinePlanner:
     """Choose the smallest credible context patch for a coding-agent task.
 
     The planner is deliberately deterministic. It will not silently compress

@@ -1,4 +1,4 @@
-"""Small, explicit exact-response cache for Patchbay harnesses."""
+"""Small, explicit exact-response cache for Cutline harnesses."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ class CachedResult:
 
 
 class ExactCache:
-    """Thread-safe in-memory cache keyed by Patchbay's source/task fingerprint.
+    """Thread-safe in-memory cache keyed by Cutline's source/task fingerprint.
 
     This intentionally caches exact fingerprints only. Semantic reuse needs an
     application-specific correctness policy and is therefore not implicit here.
