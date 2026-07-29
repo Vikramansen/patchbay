@@ -1,0 +1,60 @@
+name: Cutline Context Receipt
+description: Produce a token-budget and evidence receipt for an AI coding task.
+branding:
+  icon: filter
+  color: purple
+inputs:
+  task:
+    description: The coding task or issue being evaluated.
+    required: true
+  path:
+    description: Repository path relative to the workspace.
+    required: false
+    default: .
+  token-budget:
+    description: Maximum estimated input tokens supplied to the agent.
+    required: false
+    default: "2000"
+  git-base:
+    description: Revision used to prioritize changed files.
+    required: false
+    default: ""
+  test-command-json:
+    description: Optional JSON argv test command, e.g. ["python","-m","pytest"].
+    required: false
+    default: ""
+  python-version:
+    description: Python version used by the action.
+    required: false
+    default: "3.12"
+outputs:
+  strategy:
+    description: Cutline decision: memoize, bandage, or escalate.
+    value: ${{ steps.receipt.outputs.strategy }}
+  estimated-input-tokens:
+    description: Estimated input tokens selected by the plan.
+    value: ${{ steps.receipt.outputs.estimated_input_tokens }}
+  token-savings-ratio:
+    description: Fraction of candidate context omitted by the plan.
+    value: ${{ steps.receipt.outputs.token_savings_ratio }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - shell: bash
+      run: python -m pip install "$GITHUB_ACTION_PATH"
+    - id: receipt
+      shell: bash
+      env:
+        TASK: ${{ inputs.task }}
+        TARGET_PATH: ${{ inputs.path }}
+        TOKEN_BUDGET: ${{ inputs.token-budget }}
+        GIT_BASE: ${{ inputs.git-base }}
+        TEST_COMMAND_JSON: ${{ inputs.test-command-json }}
+      run: |
+        args=(ci --task "$TASK" --path "$TARGET_PATH" --budget "$TOKEN_BUDGET" --summary-file "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT")
+        if [ -n "$GIT_BASE" ]; then args+=(--git-base "$GIT_BASE"); fi
+        if [ -n "$TEST_COMMAND_JSON" ]; then args+=(--test-command-json "$TEST_COMMAND_JSON"); fi
+        cutline "${args[@]}"

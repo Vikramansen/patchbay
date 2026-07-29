@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+import re
 import subprocess
 
 from .planner import ContextChunk
@@ -56,6 +57,8 @@ class RepositoryScanner:
             is_changed = relative_path in changed
             if path.suffix.lower() == ".py":
                 chunks.extend(_python_chunks(relative_path, text, is_changed))
+            elif path.suffix.lower() in {".ts", ".tsx", ".js", ".mjs"}:
+                chunks.extend(_typescript_chunks(relative_path, text, is_changed))
             else:
                 chunks.append(_chunk(relative_path, text, _kind_for(relative_path), is_changed))
         return tuple(chunks)
@@ -89,6 +92,36 @@ def _python_chunks(path: str, text: str, changed: bool) -> list[ContextChunk]:
                 path=path, kind="test" if _kind_for(path) == "test" else "symbol",
                 start_line=start, end_line=end, changed=changed,
             ))
+    return chunks or [_chunk(path, text, _kind_for(path), changed)]
+
+
+_TS_DECLARATION = re.compile(
+    r"(?m)^(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const)\s+([A-Za-z_$][\w$]*)"
+)
+
+
+def _typescript_chunks(path: str, text: str, changed: bool) -> list[ContextChunk]:
+    """Extract top-level TypeScript/JavaScript declarations without a runtime dependency.
+
+    This is intentionally conservative; a Tree-sitter adapter can supersede it
+    when consumers need language-complete parsing.
+    """
+    lines = text.splitlines(keepends=True)
+    starts = list(_TS_DECLARATION.finditer(text))
+    chunks: list[ContextChunk] = []
+    for index, match in enumerate(starts):
+        start_offset = match.start()
+        end_offset = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        source = text[start_offset:end_offset].strip()
+        if not source:
+            continue
+        start_line = text.count("\n", 0, start_offset) + 1
+        end_line = start_line + source.count("\n")
+        chunks.append(ContextChunk(
+            id=f"{path}::{match.group(1)}", text=source, token_estimate=_estimate_tokens(source),
+            path=path, kind="test" if _kind_for(path) == "test" else "symbol",
+            start_line=start_line, end_line=end_line, changed=changed,
+        ))
     return chunks or [_chunk(path, text, _kind_for(path), changed)]
 
 

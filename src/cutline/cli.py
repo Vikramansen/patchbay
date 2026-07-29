@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Sequence
 
 from .benchmark import load_cases, run_cases
+from .ci import write_receipt
 from .cache import SQLiteCache
 from .harness import CutlineHarness
 from .planner import ContextPlan, CutlinePlanner
 from .providers import OpenAICompatibleClient, ProviderError
 from .scanner import RepositoryScanner
 from .telemetry import JsonlTelemetry
+from .verify import run_verification
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -32,6 +34,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     benchmark_parser = subparsers.add_parser("benchmark", help="measure planning savings from a JSON manifest")
     benchmark_parser.add_argument("--manifest", type=Path, required=True)
     benchmark_parser.add_argument("--budget", type=int, default=2_000)
+    ci_parser = subparsers.add_parser("ci", help="write a GitHub Actions context receipt")
+    _add_plan_arguments(ci_parser)
+    ci_parser.add_argument("--summary-file", type=Path, default=None)
+    ci_parser.add_argument("--github-output", type=Path, default=None)
+    ci_parser.add_argument("--test-command-json", default=None, help="safe argv JSON, e.g. [\"python\",\"-m\",\"pytest\"]")
+    ci_parser.add_argument("--test-timeout", type=float, default=300)
     arguments = parser.parse_args(argv)
 
     if arguments.command == "mcp":
@@ -48,6 +56,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.command == "plan":
         _print_json(_plan_payload(planner.plan(arguments.task, chunks)))
         return 0
+    if arguments.command == "ci":
+        plan = planner.plan(arguments.task, chunks)
+        verification = None
+        if arguments.test_command_json:
+            try:
+                command = json.loads(arguments.test_command_json)
+            except json.JSONDecodeError as error:
+                raise ValueError("test-command-json must be valid JSON") from error
+            if not isinstance(command, list) or not all(isinstance(item, str) for item in command):
+                raise ValueError("test-command-json must be a JSON string array")
+            verification = run_verification(command, root=arguments.path, timeout_seconds=arguments.test_timeout)
+        write_receipt(plan, summary_file=arguments.summary_file, github_output=arguments.github_output, verification=verification)
+        payload = _plan_payload(plan)
+        if verification:
+            payload["verification"] = verification.as_dict()
+        _print_json(payload)
+        return 0 if verification is None or verification.passed else 1
 
     cache = SQLiteCache(arguments.cache_db)
     try:

@@ -6,6 +6,7 @@ from .planner import ContextChunk, ContextPlan, CutlinePlanner
 from .providers import OpenAICompatibleClient, ProviderError
 from .scanner import RepositoryScanner
 from .telemetry import JsonlTelemetry
+from .verify import VerificationResult, run_verification
 
 __all__ = [
     "ContextChunk",
@@ -19,4 +20,6 @@ __all__ = [
     "RepositoryScanner",
     "RunReceipt",
     "SQLiteCache",
+    "VerificationResult",
+    "run_verification",
 ]

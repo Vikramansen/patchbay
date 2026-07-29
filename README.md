@@ -48,6 +48,8 @@ cutline mcp --path /absolute/path/to/repository
 
 This serves `cutline_plan_context` and `cutline_inspect_repository` over stdio MCP. The plan tool returns selected source text only after Cutline applies its policy; the server refuses paths outside its configured root.
 
+See [agent integrations](docs/integrations.md) for Claude Code, Codex, and GitHub Actions setup.
+
 ## Benchmark your own corpus
 
 ```json
@@ -99,9 +101,11 @@ Prompt caching answers “have we seen this request?” Cutline asks “what is 
 - In-memory and SQLite exact-response caches
 - OpenAI-compatible execution client, local JSONL telemetry, and stdio MCP server
 - Manifest-driven benchmark runner for reproducible planning savings
+- GitHub Action and shell-safe verification receipts for CI policy enforcement
 - GitHub Actions CI across Python 3.10–3.13
 
 See [architecture](docs/architecture.md) for trust boundaries and [benchmark protocol](docs/benchmark-protocol.md) for proving impact honestly.
+The [public-corpus guide](benchmarks/README.md) explains how to contribute real benchmark tasks without manufacturing results.
 
 ## Development
 

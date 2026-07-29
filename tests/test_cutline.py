@@ -8,6 +8,7 @@ from cutline.cli import main
 from cutline.benchmark import load_cases, run_cases
 from cutline.mcp import handle
 from cutline.providers import _compile_prompt
+from cutline.verify import run_verification
 
 
 class PlannerTests(unittest.TestCase):
@@ -77,6 +78,15 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(payload["selected"][0]["id"], "client.py::retry_timeout")
         self.assertIn("token_savings_ratio", payload)
 
+    def test_scanner_extracts_typescript_declarations(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "client.ts").write_text("export function retryTimeout() { return 1; }\nexport class Client {}\n")
+
+            chunks = RepositoryScanner(root).chunks()
+
+        self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.ts::retryTimeout", "client.ts::Client"))
+
 
 class IntegrationTests(unittest.TestCase):
     def test_sqlite_cache_and_private_telemetry(self) -> None:
@@ -127,3 +137,28 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(report["case_count"], 1)
         self.assertEqual(report["cases"][0]["strategy"], "bandage")
         self.assertIn("baseline_input_tokens", report["cases"][0])
+
+    def test_ci_command_writes_receipt_and_runs_safe_argv_test(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "client.py").write_text("def retry_timeout():\n    return 1\n")
+            summary = root / "summary.md"
+            output = root / "outputs.txt"
+
+            status = main([
+                "ci", "--task", "Fix retry timeout", "--path", str(root),
+                "--summary-file", str(summary), "--github-output", str(output),
+                "--test-command-json", '["python3", "-c", "print(1)"]',
+            ])
+
+            receipt = summary.read_text()
+            step_outputs = output.read_text()
+        self.assertEqual(status, 0)
+        self.assertIn("Cutline context receipt", receipt)
+        self.assertIn("verification_passed=true", step_outputs)
+
+    def test_verification_times_out_without_a_shell(self) -> None:
+        result = run_verification(["python3", "-c", "import time; time.sleep(1)"], timeout_seconds=0.01)
+
+        self.assertTrue(result.timed_out)
+        self.assertFalse(result.passed)
