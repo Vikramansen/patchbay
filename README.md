@@ -1,10 +1,10 @@
 # Cutline
 
-> A local-first harness that finds the smallest credible context and verification surface for a coding-agent task.
+> The local-first context router for coding agents that prefer a verified bandage to an expensive repository replay.
 
-Cutline applies a lazy engineer's instinct to AI coding: do not reopen the entire repository for a one-line repair. Start with the changed symbol, its local evidence, and the tests most likely to falsify the fix. Widen the investigation only when the evidence says a bandage will not hold.
+Cutline applies a lazy engineer's instinct to AI coding: do not reopen the entire repository for a one-line repair. It extracts symbols, prioritizes changed code, applies a hard context budget, and makes an agent earn a broader investigation with evidence.
 
-It is not a hosted agent and it does not rewrite a user's instruction. Cutline is a deterministic policy layer for an existing LLM client: it plans the evidence to send, records why, and caches exact work only when the source state still matches.
+It is not a hosted agent and it does not rewrite a user's instruction. Cutline is a deterministic policy layer for an existing LLM client: it plans the evidence to send, records why, persists exact source-state cache hits locally, and emits privacy-preserving measurements.
 
 ## Install
 
@@ -24,10 +24,43 @@ pip install -e .
 cutline plan \
   --task "Fix the retry timeout in the HTTP client" \
   --path . \
-  --budget 1200
+  --budget 1200 \
+  --git-base main
 ```
 
-The command emits JSON: a `bandage`, `escalate`, or `memoize` decision; the selected and excluded files; an input-token estimate; and a rationale suitable for logs or traces.
+The command emits JSON: selected symbols/files; changed-file status; input-token estimate; projected context reduction; and a decision rationale.
+
+## Use with an OpenAI-compatible provider
+
+```bash
+export OPENAI_API_KEY=...
+cutline run --task "Fix the retry timeout in the HTTP client" --path . --budget 1200 \
+  --endpoint https://api.openai.com/v1 --model gpt-5
+```
+
+Only a `bandage` plan reaches the provider. Exact cache hits and aggregate run telemetry are stored in `.cutline/`, which is ignored by Git.
+
+## Use with MCP clients
+
+```bash
+cutline mcp --path /absolute/path/to/repository
+```
+
+This serves `cutline_plan_context` and `cutline_inspect_repository` over stdio MCP. The plan tool returns selected source text only after Cutline applies its policy; the server refuses paths outside its configured root.
+
+## Benchmark your own corpus
+
+```json
+[
+  {"id": "retry-timeout", "task": "Fix retry timeout", "repository": "../my-repo", "git_base": "main"}
+]
+```
+
+```bash
+cutline benchmark --manifest benchmarks.json --budget 1200
+```
+
+The runner emits baseline vs. planned input tokens per case and never calls a model. Pair it with the repository test results described in the [benchmark protocol](docs/benchmark-protocol.md) before claiming task-quality gains.
 
 ## Python API
 
@@ -40,7 +73,7 @@ plan = CutlinePlanner(token_budget=1_200).plan(
 )
 
 if plan.strategy == "bandage":
-    # Pass plan.selected to your existing model client.
+    # Pass only plan.selected to your existing model client.
     print(plan.selected_ids)
 elif plan.strategy == "escalate":
     # Retrieve another layer of evidence or ask for scope.
@@ -59,16 +92,16 @@ elif plan.strategy == "escalate":
 
 Prompt caching answers “have we seen this request?” Cutline asks “what is the smallest investigation that can still produce a verified change?” The useful unit is a repository artifact—file, symbol, test, or diff—not an opaque prompt string.
 
-## Roadmap
+## What is production-shaped today
 
-- [x] Explainable context budget planner and exact source/task fingerprints
-- [x] Local repository scanner and JSON CLI
-- [x] In-memory exact-response cache and execution receipt
-- [ ] Symbol-level extraction for Python and TypeScript
-- [ ] Git-diff and dependency-graph retrieval
-- [ ] Test-command selection and bounded repair loop
-- [ ] Reproducible benchmark against full-context agent baselines
-- [ ] MCP server and OpenAI-compatible client middleware
+- Python AST symbol extraction; safe file exclusion; optional Git-diff prioritization
+- Deterministic escalation policy and exact source/task cache keys
+- In-memory and SQLite exact-response caches
+- OpenAI-compatible execution client, local JSONL telemetry, and stdio MCP server
+- Manifest-driven benchmark runner for reproducible planning savings
+- GitHub Actions CI across Python 3.10–3.13
+
+See [architecture](docs/architecture.md) for trust boundaries and [benchmark protocol](docs/benchmark-protocol.md) for proving impact honestly.
 
 ## Development
 

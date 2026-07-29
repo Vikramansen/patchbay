@@ -1,4 +1,4 @@
-"""Command-line interface for emitting machine-readable Cutline plans."""
+"""CLI for planning and running bounded coding-agent requests."""
 
 from __future__ import annotations
 
@@ -7,29 +7,100 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from .planner import CutlinePlanner
+from .benchmark import load_cases, run_cases
+from .cache import SQLiteCache
+from .harness import CutlineHarness
+from .planner import ContextPlan, CutlinePlanner
+from .providers import OpenAICompatibleClient, ProviderError
 from .scanner import RepositoryScanner
+from .telemetry import JsonlTelemetry
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="cutline", description="Plan minimal context for a coding-agent task.")
+    parser = argparse.ArgumentParser(prog="cutline", description="Route the minimum credible context to a coding agent.")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    plan_parser = subparsers.add_parser("plan", help="emit a context plan as JSON")
-    plan_parser.add_argument("--task", required=True, help="the coding task to investigate")
-    plan_parser.add_argument("--path", default=".", type=Path, help="repository root (default: current directory)")
-    plan_parser.add_argument("--budget", default=2_000, type=int, help="maximum estimated input tokens")
-    plan_parser.add_argument("--max-file-bytes", default=80_000, type=int, help="skip files larger than this limit")
+    _add_plan_arguments(subparsers.add_parser("plan", help="emit a context plan as JSON"))
+    run_parser = subparsers.add_parser("run", help="call an OpenAI-compatible provider with a bounded plan")
+    _add_plan_arguments(run_parser)
+    run_parser.add_argument("--endpoint", required=True, help="provider base URL, without /chat/completions")
+    run_parser.add_argument("--model", required=True)
+    run_parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    run_parser.add_argument("--cache-db", type=Path, default=Path(".cutline/cache.sqlite"))
+    run_parser.add_argument("--telemetry", type=Path, default=Path(".cutline/events.jsonl"))
+    mcp_parser = subparsers.add_parser("mcp", help="serve Cutline tools over stdio using MCP JSON-RPC")
+    mcp_parser.add_argument("--path", type=Path, default=Path("."))
+    benchmark_parser = subparsers.add_parser("benchmark", help="measure planning savings from a JSON manifest")
+    benchmark_parser.add_argument("--manifest", type=Path, required=True)
+    benchmark_parser.add_argument("--budget", type=int, default=2_000)
     arguments = parser.parse_args(argv)
 
+    if arguments.command == "mcp":
+        from .mcp import serve
+        serve(arguments.path)
+        return 0
+    if arguments.command == "benchmark":
+        _print_json(run_cases(load_cases(arguments.manifest), default_budget=arguments.budget))
+        return 0
+
+    scanner = RepositoryScanner(arguments.path, max_file_bytes=arguments.max_file_bytes)
+    chunks = scanner.chunks(git_base=arguments.git_base)
+    planner = CutlinePlanner(token_budget=arguments.budget)
     if arguments.command == "plan":
-        chunks = RepositoryScanner(arguments.path, max_file_bytes=arguments.max_file_bytes).chunks()
-        plan = CutlinePlanner(token_budget=arguments.budget).plan(arguments.task, chunks)
-        print(json.dumps({
-            "strategy": plan.strategy,
-            "cache_key": plan.cache_key,
-            "estimated_tokens": plan.estimated_tokens,
-            "selected": list(plan.selected_ids),
-            "excluded": list(plan.excluded_ids),
-            "rationale": plan.rationale,
-        }, indent=2))
-    return 0
+        _print_json(_plan_payload(planner.plan(arguments.task, chunks)))
+        return 0
+
+    cache = SQLiteCache(arguments.cache_db)
+    try:
+        client = OpenAICompatibleClient(endpoint=arguments.endpoint, model=arguments.model, api_key_env=arguments.api_key_env)
+        receipt = CutlineHarness(planner, cache=cache, telemetry=JsonlTelemetry(arguments.telemetry)).run(
+            arguments.task, chunks, client.complete
+        )
+    except ProviderError as error:
+        _print_json({"error": str(error)})
+        return 3
+    finally:
+        cache.close()
+    payload = _plan_payload(receipt.plan)
+    payload.update({"model_called": receipt.model_called, "cache_hit": receipt.cache_hit, "result": receipt.result})
+    _print_json(payload)
+    return 0 if receipt.result is not None else 2
+
+
+def _add_plan_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--task", required=True, help="coding task to investigate")
+    parser.add_argument("--path", default=".", type=Path, help="repository root")
+    parser.add_argument("--budget", default=2_000, type=int, help="maximum estimated input tokens")
+    parser.add_argument("--max-file-bytes", default=80_000, type=int, help="skip files larger than this limit")
+    parser.add_argument("--git-base", default=None, help="prioritize files changed from this Git revision")
+
+
+def _plan_payload(plan: ContextPlan, *, include_text: bool = False) -> dict[str, object]:
+    return {
+        "strategy": plan.strategy,
+        "fingerprint": plan.cache_key,
+        "estimated_input_tokens": plan.estimated_tokens,
+        "token_budget": plan.token_budget,
+        "token_savings_ratio": round(plan.token_savings_ratio, 4),
+        "candidate_count": plan.candidate_count,
+        "max_relevance": round(plan.max_relevance, 4),
+        "selected": [_chunk_payload(chunk, include_text) for chunk in plan.selected],
+        "excluded_ids": list(plan.excluded_ids),
+        "rationale": plan.rationale,
+    }
+
+
+def _chunk_payload(chunk: object, include_text: bool) -> dict[str, object]:
+    from .planner import ContextChunk
+    assert isinstance(chunk, ContextChunk)
+    payload: dict[str, object] = {
+        "id": chunk.id, "path": chunk.source_path, "kind": chunk.kind,
+        "start_line": chunk.start_line, "end_line": chunk.end_line,
+        "changed": chunk.changed, "token_estimate": chunk.token_estimate,
+    }
+    if include_text:
+        payload["text"] = chunk.text
+    return payload
+
+
+def _print_json(payload: dict[str, object]) -> None:
+    print(json.dumps(payload, indent=2))

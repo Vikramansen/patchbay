@@ -1,31 +1,37 @@
-"""Provider-neutral execution wrapper for context plans."""
+"""Execution wrapper that makes context decisions observable."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
-from .cache import ExactCache
+from .cache import ExactCache, ResponseCache
 from .planner import ContextChunk, ContextPlan, CutlinePlanner
+from .telemetry import TelemetrySink
 
 Completion = Callable[[str, tuple[ContextChunk, ...]], str]
 
 
 @dataclass(frozen=True)
 class RunReceipt:
-    """The result and decision record from one bounded coding-agent call."""
-
     result: str | None
     plan: ContextPlan
     model_called: bool
+    cache_hit: bool
 
 
 class CutlineHarness:
-    """Run a completion only after Cutline has bounded its context surface."""
+    """Call a provider only after a bounded plan has earned the right to run."""
 
-    def __init__(self, planner: CutlinePlanner, cache: ExactCache | None = None) -> None:
+    def __init__(
+        self,
+        planner: CutlinePlanner,
+        cache: ResponseCache | None = None,
+        telemetry: TelemetrySink | None = None,
+    ) -> None:
         self.planner = planner
         self.cache = cache or ExactCache()
+        self.telemetry = telemetry
 
     def run(self, task: str, chunks: Iterable[ContextChunk], complete: Completion) -> RunReceipt:
         available = tuple(chunks)
@@ -33,10 +39,13 @@ class CutlineHarness:
         cached = self.cache.get(key)
         plan = self.planner.plan(task, available, cache_hit=cached is not None)
         if cached is not None:
-            return RunReceipt(cached, plan, model_called=False)
-        if plan.strategy == "escalate":
-            return RunReceipt(None, plan, model_called=False)
-
-        result = complete(task, plan.selected)
-        self.cache.put(key, result)
-        return RunReceipt(result, plan, model_called=True)
+            receipt = RunReceipt(cached, plan, model_called=False, cache_hit=True)
+        elif plan.strategy == "escalate":
+            receipt = RunReceipt(None, plan, model_called=False, cache_hit=False)
+        else:
+            result = complete(task, plan.selected)
+            self.cache.put(key, result)
+            receipt = RunReceipt(result, plan, model_called=True, cache_hit=False)
+        if self.telemetry:
+            self.telemetry.record(receipt)
+        return receipt

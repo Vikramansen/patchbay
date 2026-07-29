@@ -3,75 +3,64 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cutline import ContextChunk, CutlineHarness, CutlinePlanner, RepositoryScanner
+from cutline import ContextChunk, CutlineHarness, CutlinePlanner, JsonlTelemetry, RepositoryScanner, SQLiteCache
 from cutline.cli import main
+from cutline.benchmark import load_cases, run_cases
+from cutline.mcp import handle
+from cutline.providers import _compile_prompt
 
 
-class CutlinePlannerTests(unittest.TestCase):
-    def test_plans_a_small_relevant_patch(self) -> None:
-        planner = CutlinePlanner(token_budget=50)
-        client = ContextChunk("client.py", "retry timeout client request", 20)
-        test = ContextChunk("tests/test_client.py", "test retry timeout", 15)
-        unrelated = ContextChunk("docs/sky.md", "weather lights and installations", 20)
+class PlannerTests(unittest.TestCase):
+    def test_prefers_changed_evidence_when_relevance_is_equal(self) -> None:
+        planner = CutlinePlanner(token_budget=20)
+        stable = ContextChunk("client.py::retry", "retry timeout", 20, path="client.py")
+        changed = ContextChunk("transport.py::retry", "retry timeout", 20, path="transport.py", changed=True)
 
-        plan = planner.plan("Fix the retry timeout in the HTTP client", [client, test, unrelated])
+        plan = planner.plan("Fix retry timeout", [stable, changed])
 
         self.assertEqual(plan.strategy, "bandage")
-        self.assertEqual(plan.selected_ids, ("client.py", "tests/test_client.py"))
-        self.assertEqual(plan.excluded_ids, ("docs/sky.md",))
-        self.assertEqual(plan.estimated_tokens, 35)
+        self.assertEqual(plan.selected_ids, ("transport.py::retry",))
 
-    def test_escalates_for_weak_or_cross_cutting_evidence(self) -> None:
+    def test_escalates_for_broad_scope_and_documentation_only_repair(self) -> None:
         planner = CutlinePlanner()
-
-        weak = planner.plan("Implement the billing ledger", [ContextChunk("api.py", "HTTP route", 12)])
         broad = planner.plan("Refactor the whole architecture", [ContextChunk("app.py", "architecture", 12)])
+        docs = planner.plan("Fix retry timeout", [ContextChunk("README.md", "retry timeout", 12, kind="documentation")])
 
-        self.assertEqual(weak.strategy, "escalate")
         self.assertEqual(broad.strategy, "escalate")
+        self.assertEqual(docs.strategy, "escalate")
 
-    def test_does_not_treat_documentation_as_sufficient_repair_evidence(self) -> None:
-        plan = CutlinePlanner().plan(
-            "Fix retry timeout", [ContextChunk("README.md", "retry timeout client", 12)]
-        )
-
-        self.assertEqual(plan.strategy, "escalate")
-        self.assertIn("documentation", plan.rationale)
-
-    def test_exact_cache_skips_the_second_model_call(self) -> None:
-        calls: list[tuple[str, tuple[ContextChunk, ...]]] = []
+    def test_exact_cache_skips_second_model_call(self) -> None:
+        calls: list[str] = []
         harness = CutlineHarness(CutlinePlanner())
         chunks = [ContextChunk("app.py", "retry timeout", 12)]
 
-        def complete(task: str, selected: tuple[ContextChunk, ...]) -> str:
-            calls.append((task, selected))
-            return "patched"
-
-        first = harness.run("Fix retry timeout", chunks, complete)
-        second = harness.run("Fix retry timeout", chunks, complete)
+        first = harness.run("Fix retry timeout", chunks, lambda *_: calls.append("called") or "patched")
+        second = harness.run("Fix retry timeout", chunks, lambda *_: "should not run")
 
         self.assertTrue(first.model_called)
         self.assertFalse(second.model_called)
-        self.assertEqual(second.plan.strategy, "memoize")
+        self.assertTrue(second.cache_hit)
         self.assertEqual(len(calls), 1)
 
 
-class ScannerAndCliTests(unittest.TestCase):
-    def test_scanner_ignores_venvs_and_reads_source(self) -> None:
+class RepositoryTests(unittest.TestCase):
+    def test_scanner_extracts_python_symbols_and_skips_secrets(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "client.py").write_text("# retry timeout\ndef retry_timeout(): pass\n")
-            (root / ".venv").mkdir()
-            (root / ".venv" / "ignored.py").write_text("secret")
+            (root / "client.py").write_text("def retry_timeout():\n    return 1\n\nclass Client:\n    pass\n")
+            (root / ".env").write_text("API_KEY=do-not-read")
+            (root / "id_rsa").write_text("do-not-read")
 
             chunks = RepositoryScanner(root).chunks()
 
-        self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.py",))
+        self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.py::retry_timeout", "client.py::Client"))
+        self.assertEqual(chunks[0].start_line, 1)
+        self.assertEqual(chunks[0].end_line, 2)
 
-    def test_cli_emits_a_json_plan(self) -> None:
+    def test_plan_cli_emits_receipt(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "client.py").write_text("# retry timeout\ndef retry_timeout(): pass\n")
+            (root / "client.py").write_text("def retry_timeout():\n    return 1\n")
             output: list[str] = []
 
             import builtins
@@ -82,5 +71,59 @@ class ScannerAndCliTests(unittest.TestCase):
             finally:
                 builtins.print = real_print
 
+        payload = json.loads(output[0])
         self.assertEqual(status, 0)
-        self.assertEqual(json.loads(output[0])["strategy"], "bandage")
+        self.assertEqual(payload["strategy"], "bandage")
+        self.assertEqual(payload["selected"][0]["id"], "client.py::retry_timeout")
+        self.assertIn("token_savings_ratio", payload)
+
+
+class IntegrationTests(unittest.TestCase):
+    def test_sqlite_cache_and_private_telemetry(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = SQLiteCache(root / "cache.sqlite")
+            telemetry_path = root / "events.jsonl"
+            harness = CutlineHarness(CutlinePlanner(), cache=cache, telemetry=JsonlTelemetry(telemetry_path))
+            chunks = [ContextChunk("app.py", "retry timeout", 12)]
+            harness.run("Fix retry timeout SECRET_TASK", chunks, lambda *_: "patched SECRET_OUTPUT")
+            cache.close()
+            event = telemetry_path.read_text()
+
+        self.assertIn('"model_called":true', event)
+        self.assertNotIn("SECRET_TASK", event)
+        self.assertNotIn("SECRET_OUTPUT", event)
+
+    def test_mcp_returns_selected_text_and_rejects_escape(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "client.py").write_text("def retry_timeout():\n    return 1\n")
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "cutline_plan_context", "arguments": {"task": "Fix retry timeout"}}}
+            response = handle(request, root)
+            payload = json.loads(response["result"]["content"][0]["text"])
+            escape = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "cutline_inspect_repository", "arguments": {"path": ".."}}}
+
+            self.assertIn("text", payload["selected"][0])
+            with self.assertRaises(ValueError):
+                handle(escape, root)
+
+    def test_compiled_provider_prompt_has_source_boundaries(self) -> None:
+        prompt = _compile_prompt("Fix retry", [ContextChunk("client.py::retry", "def retry(): pass", 5, path="client.py", start_line=2, end_line=2)])
+
+        self.assertIn('<evidence path="client.py:2-2">', prompt)
+        self.assertIn("Fix retry", prompt)
+
+    def test_benchmark_reports_baseline_and_planned_context(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "client.py").write_text("def retry_timeout():\n    return 1\n")
+            manifest = root / "cases.json"
+            manifest.write_text(json.dumps([{"id": "retry", "task": "Fix retry timeout", "repository": "repo"}]))
+
+            report = run_cases(load_cases(manifest), default_budget=100)
+
+        self.assertEqual(report["case_count"], 1)
+        self.assertEqual(report["cases"][0]["strategy"], "bandage")
+        self.assertIn("baseline_input_tokens", report["cases"][0])

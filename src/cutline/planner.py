@@ -1,4 +1,4 @@
-"""Deterministic, local-first planning for coding-agent context."""
+"""Explainable, minimal-context planning for coding-agent tasks."""
 
 from __future__ import annotations
 
@@ -10,18 +10,14 @@ from typing import Iterable, Literal
 
 Strategy = Literal["memoize", "bandage", "escalate"]
 
-_STOP_WORDS = frozenset(
-    {
-        "a", "an", "and", "are", "at", "be", "by", "for", "from", "in", "is",
-        "it", "of", "on", "or", "that", "the", "this", "to", "with", "your",
-    }
-)
-_BROAD_SIGNALS = frozenset(
-    {
-        "all", "architecture", "every", "global", "migration", "refactor",
-        "rewrite", "system-wide", "whole", "entire",
-    }
-)
+_STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "at", "be", "by", "for", "from", "in", "is",
+    "it", "of", "on", "or", "that", "the", "this", "to", "with", "your",
+})
+_BROAD_SIGNALS = frozenset({
+    "all", "architecture", "every", "global", "migration", "refactor",
+    "rewrite", "system-wide", "whole", "entire",
+})
 _REPAIR_SIGNALS = frozenset({"bug", "debug", "fix", "patch", "repair", "test"})
 _DOCUMENTATION_SUFFIXES = (".md", ".rst", ".txt")
 _WORD = re.compile(r"[a-zA-Z_][a-zA-Z0-9_/-]*")
@@ -29,15 +25,20 @@ _WORD = re.compile(r"[a-zA-Z_][a-zA-Z0-9_/-]*")
 
 @dataclass(frozen=True)
 class ContextChunk:
-    """A separately selectable unit of context.
+    """An independently selectable source artifact.
 
-    ``token_estimate`` should come from the calling application's tokenizer when
-    available. It remains explicit so planning never hides a tokenization guess.
+    Chunks are intentionally provider-agnostic. ``token_estimate`` should be
+    replaced with a model tokenizer estimate by production integrations.
     """
 
     id: str
     text: str
     token_estimate: int
+    path: str = ""
+    kind: Literal["file", "module", "symbol", "test", "documentation"] = "file"
+    start_line: int | None = None
+    end_line: int | None = None
+    changed: bool = False
 
     def __post_init__(self) -> None:
         if not self.id.strip():
@@ -45,16 +46,23 @@ class ContextChunk:
         if self.token_estimate < 0:
             raise ValueError("ContextChunk.token_estimate cannot be negative")
 
+    @property
+    def source_path(self) -> str:
+        return self.path or self.id.split("::", maxsplit=1)[0]
+
 
 @dataclass(frozen=True)
 class ContextPlan:
-    """A decision receipt for the context passed to a model."""
+    """A complete receipt for a context-routing decision."""
 
     strategy: Strategy
     cache_key: str
     selected: tuple[ContextChunk, ...]
     excluded: tuple[ContextChunk, ...]
     estimated_tokens: int
+    token_budget: int
+    candidate_count: int
+    max_relevance: float
     rationale: str
 
     @property
@@ -65,13 +73,14 @@ class ContextPlan:
     def excluded_ids(self) -> tuple[str, ...]:
         return tuple(chunk.id for chunk in self.excluded)
 
+    @property
+    def token_savings_ratio(self) -> float:
+        total = self.estimated_tokens + sum(chunk.token_estimate for chunk in self.excluded)
+        return 0.0 if total == 0 else 1 - (self.estimated_tokens / total)
+
 
 class CutlinePlanner:
-    """Choose the smallest credible context patch for a coding-agent task.
-
-    The planner is deliberately deterministic. It will not silently compress
-    instructions or claim a semantic match it cannot explain.
-    """
+    """Prefer a credible local repair surface over a full repository replay."""
 
     def __init__(self, token_budget: int = 2_000, min_overlap: float = 0.12) -> None:
         if token_budget < 1:
@@ -82,24 +91,13 @@ class CutlinePlanner:
         self.min_overlap = min_overlap
 
     def cache_key(self, task: str, chunks: Iterable[ContextChunk] = ()) -> str:
-        """Return a stable key for an exact task plus selected source state."""
+        """Fingerprint a task and exact source state; never a semantic guess."""
         normalized_task = " ".join(task.lower().split())
         digest_input = [normalized_task]
         digest_input.extend(f"{chunk.id}:{chunk.text}" for chunk in chunks)
         return sha256("\n".join(digest_input).encode()).hexdigest()
 
-    def plan(
-        self,
-        task: str,
-        chunks: Iterable[ContextChunk],
-        *,
-        cache_hit: bool = False,
-    ) -> ContextPlan:
-        """Build a transparent context plan.
-
-        ``cache_hit`` is supplied by the caller's exact-response cache. A cache
-        hit avoids a model call entirely; otherwise only relevant chunks are packed.
-        """
+    def plan(self, task: str, chunks: Iterable[ContextChunk], *, cache_hit: bool = False) -> ContextPlan:
         if not task.strip():
             raise ValueError("task cannot be empty")
 
@@ -107,12 +105,8 @@ class CutlinePlanner:
         key = self.cache_key(task, available)
         if cache_hit:
             return ContextPlan(
-                strategy="memoize",
-                cache_key=key,
-                selected=(),
-                excluded=available,
-                estimated_tokens=0,
-                rationale="An exact request fingerprint is already cached; skip the model call.",
+                "memoize", key, (), available, 0, self.token_budget, len(available), 1.0,
+                "An exact task/source fingerprint is cached; skip the model call.",
             )
 
         task_terms = _terms(task)
@@ -122,6 +116,7 @@ class CutlinePlanner:
         )
         selected: list[ContextChunk] = []
         spent = 0
+        max_relevance = min(1.0, ranked[0][0]) if ranked else 0.0
         for score, _, chunk in ranked:
             if score < self.min_overlap:
                 continue
@@ -133,10 +128,10 @@ class CutlinePlanner:
         excluded = tuple(chunk for chunk in available if chunk.id not in selected_ids)
         broad = bool(task_terms & _BROAD_SIGNALS)
         repair_without_code = bool(task_terms & _REPAIR_SIGNALS) and selected and all(
-            chunk.id.endswith(_DOCUMENTATION_SUFFIXES) for chunk in selected
+            chunk.source_path.endswith(_DOCUMENTATION_SUFFIXES) for chunk in selected
         )
         if broad or not selected or repair_without_code:
-            reason = (
+            rationale = (
                 "The task signals cross-cutting scope. Retrieve broader evidence before calling a model."
                 if broad
                 else (
@@ -145,18 +140,16 @@ class CutlinePlanner:
                     else "No chunk cleared the local-evidence threshold. Retrieve targeted context before calling a model."
                 )
             )
-            return ContextPlan("escalate", key, tuple(selected), excluded, spent, reason)
+            return ContextPlan(
+                "escalate", key, tuple(selected), excluded, spent, self.token_budget,
+                len(available), max_relevance, rationale,
+            )
 
         return ContextPlan(
-            strategy="bandage",
-            cache_key=key,
-            selected=tuple(selected),
-            excluded=excluded,
-            estimated_tokens=spent,
-            rationale=(
-                f"Selected {len(selected)} locally relevant chunk(s) within the "
-                f"{self.token_budget}-token budget; excluded {len(excluded)} lower-signal chunk(s)."
-            ),
+            "bandage", key, tuple(selected), excluded, spent, self.token_budget,
+            len(available), max_relevance,
+            f"Selected {len(selected)} high-signal artifact(s) inside a {self.token_budget}-token budget; "
+            f"excluded {len(excluded)} artifact(s).",
         )
 
     @staticmethod
@@ -164,12 +157,18 @@ class CutlinePlanner:
         chunk_terms = _terms(f"{chunk.id} {chunk.text}")
         if not task_terms or not chunk_terms:
             return 0.0
-        return len(task_terms & chunk_terms) / len(task_terms)
+        lexical = len(task_terms & chunk_terms) / len(task_terms)
+        if lexical == 0:
+            return 0.0
+        repair_task = bool(task_terms & _REPAIR_SIGNALS)
+        return lexical + (0.18 if chunk.changed else 0) + (0.08 if repair_task and chunk.kind == "test" else 0)
 
 
 def _terms(text: str) -> frozenset[str]:
-    return frozenset(
-        token.lower()
-        for token in _WORD.findall(text)
-        if len(token) > 1 and token.lower() not in _STOP_WORDS
-    )
+    terms: set[str] = set()
+    for token in _WORD.findall(text):
+        for part in (token, *re.split(r"[_/-]", token)):
+            normalized = part.lower()
+            if len(normalized) > 1 and normalized not in _STOP_WORDS:
+                terms.add(normalized)
+    return frozenset(terms)
