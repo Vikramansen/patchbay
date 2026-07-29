@@ -19,6 +19,10 @@ _BROAD_SIGNALS = frozenset({
     "rewrite", "system-wide", "whole", "entire",
 })
 _REPAIR_SIGNALS = frozenset({"bug", "debug", "fix", "patch", "repair", "test"})
+_TASK_NOISE = frozenset({
+    "add", "align", "bump", "change", "constrain", "fix", "improve", "move", "port",
+    "preserve", "refactor", "remove", "support", "update", "use",
+})
 _DOCUMENTATION_SUFFIXES = (".md", ".rst", ".txt")
 _WORD = re.compile(r"[a-zA-Z_][a-zA-Z0-9_/-]*")
 
@@ -109,7 +113,10 @@ class CutlinePlanner:
                 "An exact task/source fingerprint is cached; skip the model call.",
             )
 
-        task_terms = _terms(task)
+        raw_task_terms = _terms(task)
+        task_terms = _terms(task, drop_task_noise=True)
+        if not task_terms:
+            task_terms = raw_task_terms
         ranked = sorted(
             ((self._score(task_terms, chunk), index, chunk) for index, chunk in enumerate(available)),
             key=lambda item: (-item[0], item[1]),
@@ -127,7 +134,7 @@ class CutlinePlanner:
         selected_ids = {chunk.id for chunk in selected}
         excluded = tuple(chunk for chunk in available if chunk.id not in selected_ids)
         broad = bool(task_terms & _BROAD_SIGNALS)
-        repair_without_code = bool(task_terms & _REPAIR_SIGNALS) and selected and all(
+        repair_without_code = bool(raw_task_terms & _REPAIR_SIGNALS) and selected and all(
             chunk.source_path.endswith(_DOCUMENTATION_SUFFIXES) for chunk in selected
         )
         if broad or not selected or repair_without_code:
@@ -164,11 +171,16 @@ class CutlinePlanner:
         return lexical + (0.18 if chunk.changed else 0) + (0.08 if repair_task and chunk.kind == "test" else 0)
 
 
-def _terms(text: str) -> frozenset[str]:
+def _terms(text: str, *, drop_task_noise: bool = False) -> frozenset[str]:
     terms: set[str] = set()
     for token in _WORD.findall(text):
-        for part in (token, *re.split(r"[_/-]", token)):
+        camel_split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", token)
+        for part in (token, *re.split(r"[_/\-\s]+", camel_split)):
             normalized = part.lower()
-            if len(normalized) > 1 and normalized not in _STOP_WORDS:
+            if (
+                len(normalized) > 1
+                and normalized not in _STOP_WORDS
+                and (not drop_task_noise or normalized not in _TASK_NOISE)
+            ):
                 terms.add(normalized)
     return frozenset(terms)

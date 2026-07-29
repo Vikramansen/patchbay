@@ -6,6 +6,7 @@ from .planner import ContextChunk, ContextPlan, CutlinePlanner
 from .providers import OpenAICompatibleClient, ProviderError
 from .scanner import RepositoryScanner
 from .telemetry import JsonlTelemetry
+from .evaluate import evaluate_history
 from .verify import VerificationResult, run_verification
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "CutlineHarness",
     "CutlinePlanner",
     "ExactCache",
+    "evaluate_history",
     "JsonlTelemetry",
     "OpenAICompatibleClient",
     "ProviderError",

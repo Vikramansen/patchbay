@@ -9,6 +9,7 @@ from typing import Sequence
 
 from .benchmark import load_cases, run_cases
 from .ci import write_receipt
+from .evaluate import evaluate_history
 from .cache import SQLiteCache
 from .harness import CutlineHarness
 from .planner import ContextPlan, CutlinePlanner
@@ -34,6 +35,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     benchmark_parser = subparsers.add_parser("benchmark", help="measure planning savings from a JSON manifest")
     benchmark_parser.add_argument("--manifest", type=Path, required=True)
     benchmark_parser.add_argument("--budget", type=int, default=2_000)
+    history_parser = subparsers.add_parser("evaluate-history", help="measure changed-file retrieval against real Git history")
+    history_parser.add_argument("--repo", type=Path, required=True)
+    history_parser.add_argument("--max-commits", type=int, default=25)
+    history_parser.add_argument("--max-changed-files", type=int, default=5)
+    history_parser.add_argument("--budget", type=int, default=2_000)
+    history_parser.add_argument("--include-path-prefix", action="append", default=[], help="evaluate changed files only under this prefix; repeatable")
     ci_parser = subparsers.add_parser("ci", help="write a GitHub Actions context receipt")
     _add_plan_arguments(ci_parser)
     ci_parser.add_argument("--summary-file", type=Path, default=None)
@@ -48,6 +55,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.command == "benchmark":
         _print_json(run_cases(load_cases(arguments.manifest), default_budget=arguments.budget))
+        return 0
+    if arguments.command == "evaluate-history":
+        _print_json(evaluate_history(
+            arguments.repo, max_commits=arguments.max_commits,
+            max_changed_files=arguments.max_changed_files, token_budget=arguments.budget,
+            include_path_prefixes=tuple(arguments.include_path_prefix),
+        ))
         return 0
 
     scanner = RepositoryScanner(arguments.path, max_file_bytes=arguments.max_file_bytes)

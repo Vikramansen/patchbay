@@ -1,17 +1,29 @@
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
 from cutline import ContextChunk, CutlineHarness, CutlinePlanner, JsonlTelemetry, RepositoryScanner, SQLiteCache
 from cutline.cli import main
 from cutline.benchmark import load_cases, run_cases
+from cutline.evaluate import evaluate_history
 from cutline.mcp import handle
 from cutline.providers import _compile_prompt
 from cutline.verify import run_verification
 
 
 class PlannerTests(unittest.TestCase):
+    def test_task_noise_and_camel_case_identifiers_do_not_hide_the_target(self) -> None:
+        planner = CutlinePlanner(token_budget=50)
+        target = ContextChunk("models.py::Response", "class Response:\n    reason: str", 20, path="models.py")
+        unrelated = ContextChunk("docs.md", "Fix every broken thing", 20, path="docs.md", kind="documentation")
+
+        plan = planner.plan("Fix Response.reason to str", [unrelated, target])
+
+        self.assertEqual(plan.strategy, "bandage")
+        self.assertEqual(plan.selected_ids, ("models.py::Response",))
+
     def test_prefers_changed_evidence_when_relevance_is_equal(self) -> None:
         planner = CutlinePlanner(token_budget=20)
         stable = ContextChunk("client.py::retry", "retry timeout", 20, path="client.py")
@@ -57,6 +69,15 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.py::retry_timeout", "client.py::Client"))
         self.assertEqual(chunks[0].start_line, 1)
         self.assertEqual(chunks[0].end_line, 2)
+
+    def test_scanner_extracts_class_methods_as_budget_friendly_chunks(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "client.py").write_text("class Client:\n    def retry_timeout(self):\n        return 1\n")
+
+            chunks = RepositoryScanner(root).chunks()
+
+        self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.py::Client", "client.py::Client.retry_timeout"))
 
     def test_plan_cli_emits_receipt(self) -> None:
         with TemporaryDirectory() as directory:
@@ -162,3 +183,21 @@ class IntegrationTests(unittest.TestCase):
 
         self.assertTrue(result.timed_out)
         self.assertFalse(result.passed)
+
+    def test_history_evaluation_scores_real_changed_file_retrieval(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            (root / "client.py").write_text("def retry_timeout():\n    return 1\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "add client"], cwd=root, check=True)
+            (root / "client.py").write_text("def retry_timeout():\n    return 2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "Fix retry timeout"], cwd=root, check=True)
+
+            report = evaluate_history(root, max_commits=2, token_budget=100)
+
+        self.assertEqual(report["evaluated_cases"], 1)
+        self.assertEqual(report["cases"][0]["changed_file_recall"], 1.0)

@@ -64,6 +64,17 @@ cutline benchmark --manifest benchmarks.json --budget 1200
 
 The runner emits baseline vs. planned input tokens per case and never calls a model. Pair it with the repository test results described in the [benchmark protocol](docs/benchmark-protocol.md) before claiming task-quality gains.
 
+## Evaluate retrieval on real Git history
+
+```bash
+cutline evaluate-history --repo /path/to/a/git/repository --max-commits 50 --budget 1200 \
+  --include-path-prefix src/
+```
+
+This replays commit subjects as tasks and scores whether Cutline selected the files a real commit changed. `--include-path-prefix` lets you separate source-code work from configuration churn. It reports changed-file recall and input-token reduction without pretending that retrieval success is the same as a correct model patch.
+
+The first public [history-replay baseline](benchmarks/results/2026-07-29-history-replay.md) shows why both metrics matter: Cutline achieves large context reductions, but retrieval quality varies sharply by language and is not yet sufficient to claim better coding outcomes.
+
 ## Python API
 
 ```python

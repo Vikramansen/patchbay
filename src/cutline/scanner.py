@@ -92,7 +92,27 @@ def _python_chunks(path: str, text: str, changed: bool) -> list[ContextChunk]:
                 path=path, kind="test" if _kind_for(path) == "test" else "symbol",
                 start_line=start, end_line=end, changed=changed,
             ))
+        if isinstance(node, ast.ClassDef):
+            chunks.extend(_python_class_members(path, node, lines, changed))
     return chunks or [_chunk(path, text, _kind_for(path), changed)]
+
+
+def _python_class_members(path: str, node: ast.ClassDef, lines: list[str], changed: bool) -> list[ContextChunk]:
+    """Expose methods as budget-friendly evidence beside their enclosing class."""
+    chunks: list[ContextChunk] = []
+    for member in node.body:
+        if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        start = member.lineno
+        end = member.end_lineno or member.lineno
+        source = "".join(lines[start - 1:end])
+        if source.strip():
+            chunks.append(ContextChunk(
+                id=f"{path}::{node.name}.{member.name}", text=source, token_estimate=_estimate_tokens(source),
+                path=path, kind="test" if _kind_for(path) == "test" else "symbol",
+                start_line=start, end_line=end, changed=changed,
+            ))
+    return chunks
 
 
 _TS_DECLARATION = re.compile(
