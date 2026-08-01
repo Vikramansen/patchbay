@@ -24,6 +24,14 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(plan.strategy, "bandage")
         self.assertEqual(plan.selected_ids, ("models.py::Response",))
 
+    def test_escalates_when_only_generic_content_matches(self) -> None:
+        plan = CutlinePlanner().plan(
+            "Improve static typing imports", [ContextChunk("models.py::Parser", "typing imports", 12, path="models.py")]
+        )
+
+        self.assertEqual(plan.strategy, "escalate")
+        self.assertIn("identifier", plan.rationale)
+
     def test_prefers_changed_evidence_when_relevance_is_equal(self) -> None:
         planner = CutlinePlanner(token_budget=20)
         stable = ContextChunk("client.py::retry", "retry timeout", 20, path="client.py")
@@ -79,6 +87,15 @@ class RepositoryTests(unittest.TestCase):
 
         self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.py::Client", "client.py::Client.retry_timeout"))
 
+    def test_scanner_extracts_top_level_type_aliases(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "types.py").write_text("JsonType: str = \"json\"\n")
+
+            chunks = RepositoryScanner(root).chunks()
+
+        self.assertEqual(tuple(chunk.id for chunk in chunks), ("types.py::JsonType",))
+
     def test_plan_cli_emits_receipt(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -107,6 +124,15 @@ class RepositoryTests(unittest.TestCase):
             chunks = RepositoryScanner(root).chunks()
 
         self.assertEqual(tuple(chunk.id for chunk in chunks), ("client.ts::retryTimeout", "client.ts::Client"))
+
+    def test_scanner_extracts_commonjs_property_exports(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "response.js").write_text("res.send = function send(body) { return body }\nexports.set = function set() {}\n")
+
+            chunks = RepositoryScanner(root).chunks()
+
+        self.assertEqual(tuple(chunk.id for chunk in chunks), ("response.js::res.send", "response.js::exports.set"))
 
 
 class IntegrationTests(unittest.TestCase):

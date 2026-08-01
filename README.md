@@ -73,7 +73,7 @@ cutline evaluate-history --repo /path/to/a/git/repository --max-commits 50 --bud
 
 This replays commit subjects as tasks and scores whether Cutline selected the files a real commit changed. `--include-path-prefix` lets you separate source-code work from configuration churn. It reports changed-file recall and input-token reduction without pretending that retrieval success is the same as a correct model patch.
 
-The first public [history-replay baseline](benchmarks/results/2026-07-29-history-replay.md) shows why both metrics matter: Cutline achieves large context reductions, but retrieval quality varies sharply by language and is not yet sufficient to claim better coding outcomes.
+The first public [history-replay baseline](benchmarks/results/2026-07-29-history-replay.md) shows why both metrics matter: Cutline now reaches 80%+ changed-file recall on tasks it elects to route across two small real-history samples, while reducing context by about 99%. It still needs model-and-test evaluation before it can claim better coding outcomes.
 
 ## Python API
 

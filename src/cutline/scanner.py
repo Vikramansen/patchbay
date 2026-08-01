@@ -81,6 +81,9 @@ def _python_chunks(path: str, text: str, changed: bool) -> list[ContextChunk]:
     lines = text.splitlines(keepends=True)
     chunks: list[ContextChunk] = []
     for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            chunks.extend(_python_assignment_chunks(path, node, lines, changed))
+            continue
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         start = node.lineno
@@ -95,6 +98,27 @@ def _python_chunks(path: str, text: str, changed: bool) -> list[ContextChunk]:
         if isinstance(node, ast.ClassDef):
             chunks.extend(_python_class_members(path, node, lines, changed))
     return chunks or [_chunk(path, text, _kind_for(path), changed)]
+
+
+def _python_assignment_chunks(
+    path: str, node: ast.Assign | ast.AnnAssign, lines: list[str], changed: bool
+) -> list[ContextChunk]:
+    """Expose type aliases and module constants that do not belong to a class."""
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    names = [target.id for target in targets if isinstance(target, ast.Name)]
+    if not names:
+        return []
+    start = node.lineno
+    end = node.end_lineno or node.lineno
+    source = "".join(lines[start - 1:end])
+    return [
+        ContextChunk(
+            id=f"{path}::{name}", text=source, token_estimate=_estimate_tokens(source),
+            path=path, kind="test" if _kind_for(path) == "test" else "symbol",
+            start_line=start, end_line=end, changed=changed,
+        )
+        for name in names
+    ]
 
 
 def _python_class_members(path: str, node: ast.ClassDef, lines: list[str], changed: bool) -> list[ContextChunk]:
@@ -115,8 +139,12 @@ def _python_class_members(path: str, node: ast.ClassDef, lines: list[str], chang
     return chunks
 
 
-_TS_DECLARATION = re.compile(
-    r"(?m)^(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const)\s+([A-Za-z_$][\w$]*)"
+_JS_DECLARATION = re.compile(
+    r"(?m)^(?:"
+    r"(?:export\s+)?(?:async\s+)?(?:function|class|interface|type)\s+(?P<declaration>[A-Za-z_$][\w$]*)"
+    r"|(?:export\s+)?(?:const|let|var)\s+(?P<variable>[A-Za-z_$][\w$]*)"
+    r"|(?P<property>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*=\s*(?:async\s+)?function\b"
+    r")"
 )
 
 
@@ -127,7 +155,7 @@ def _typescript_chunks(path: str, text: str, changed: bool) -> list[ContextChunk
     when consumers need language-complete parsing.
     """
     lines = text.splitlines(keepends=True)
-    starts = list(_TS_DECLARATION.finditer(text))
+    starts = list(_JS_DECLARATION.finditer(text))
     chunks: list[ContextChunk] = []
     for index, match in enumerate(starts):
         start_offset = match.start()
@@ -137,8 +165,9 @@ def _typescript_chunks(path: str, text: str, changed: bool) -> list[ContextChunk
             continue
         start_line = text.count("\n", 0, start_offset) + 1
         end_line = start_line + source.count("\n")
+        name = next(value for value in match.groupdict().values() if value is not None)
         chunks.append(ContextChunk(
-            id=f"{path}::{match.group(1)}", text=source, token_estimate=_estimate_tokens(source),
+            id=f"{path}::{name}", text=source, token_estimate=_estimate_tokens(source),
             path=path, kind="test" if _kind_for(path) == "test" else "symbol",
             start_line=start_line, end_line=end_line, changed=changed,
         ))

@@ -117,8 +117,12 @@ class CutlinePlanner:
         task_terms = _terms(task, drop_task_noise=True)
         if not task_terms:
             task_terms = raw_task_terms
+        chunk_terms = {chunk.id: _terms(f"{chunk.id} {chunk.text}") for chunk in available}
         ranked = sorted(
-            ((self._score(task_terms, chunk), index, chunk) for index, chunk in enumerate(available)),
+            (
+                (self._score(task_terms, chunk, chunk_terms[chunk.id]), index, chunk)
+                for index, chunk in enumerate(available)
+            ),
             key=lambda item: (-item[0], item[1]),
         )
         selected: list[ContextChunk] = []
@@ -137,14 +141,21 @@ class CutlinePlanner:
         repair_without_code = bool(raw_task_terms & _REPAIR_SIGNALS) and selected and all(
             chunk.source_path.endswith(_DOCUMENTATION_SUFFIXES) for chunk in selected
         )
-        if broad or not selected or repair_without_code:
+        requires_symbol_evidence = any("::" in chunk.id for chunk in available)
+        identifier_evidence = any(task_terms & _symbol_terms(chunk) for chunk in selected)
+        missing_symbol_evidence = requires_symbol_evidence and not identifier_evidence
+        if broad or not selected or repair_without_code or missing_symbol_evidence:
             rationale = (
                 "The task signals cross-cutting scope. Retrieve broader evidence before calling a model."
                 if broad
                 else (
                     "Only documentation matched a repair task. Retrieve implementation or test evidence before calling a model."
                     if repair_without_code
-                    else "No chunk cleared the local-evidence threshold. Retrieve targeted context before calling a model."
+                    else (
+                        "No selected artifact matched a task identifier. Retrieve stronger evidence before calling a model."
+                        if missing_symbol_evidence and selected
+                        else "No chunk cleared the local-evidence threshold. Retrieve targeted context before calling a model."
+                    )
                 )
             )
             return ContextPlan(
@@ -160,15 +171,26 @@ class CutlinePlanner:
         )
 
     @staticmethod
-    def _score(task_terms: frozenset[str], chunk: ContextChunk) -> float:
-        chunk_terms = _terms(f"{chunk.id} {chunk.text}")
+    def _score(
+        task_terms: frozenset[str],
+        chunk: ContextChunk,
+        chunk_terms: frozenset[str],
+    ) -> float:
         if not task_terms or not chunk_terms:
             return 0.0
-        lexical = len(task_terms & chunk_terms) / len(task_terms)
-        if lexical == 0:
+        shared = task_terms & chunk_terms
+        lexical = len(shared) / len(task_terms)
+        if not shared:
             return 0.0
+        identifier_terms = _terms(chunk.id)
+        identifier_overlap = len(task_terms & identifier_terms) / len(task_terms)
         repair_task = bool(task_terms & _REPAIR_SIGNALS)
-        return lexical + (0.18 if chunk.changed else 0) + (0.08 if repair_task and chunk.kind == "test" else 0)
+        return (
+            lexical
+            + (0.25 * identifier_overlap)
+            + (0.18 if chunk.changed else 0)
+            + (0.08 if repair_task and chunk.kind == "test" else 0)
+        )
 
 
 def _terms(text: str, *, drop_task_noise: bool = False) -> frozenset[str]:
@@ -184,3 +206,9 @@ def _terms(text: str, *, drop_task_noise: bool = False) -> frozenset[str]:
             ):
                 terms.add(normalized)
     return frozenset(terms)
+
+
+def _symbol_terms(chunk: ContextChunk) -> frozenset[str]:
+    """Use a symbol name, not a repository path, as evidence of task specificity."""
+    identifier = chunk.id.split("::", maxsplit=1)[-1]
+    return _terms(identifier)
